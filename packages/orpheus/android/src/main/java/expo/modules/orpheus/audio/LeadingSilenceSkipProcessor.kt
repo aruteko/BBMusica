@@ -40,6 +40,26 @@ class LeadingSilenceSkipProcessor : BaseAudioProcessor() {
     private var maxSkipFrames = 0L
     private var paddingFrames = 0L
 
+    /**
+     * 曲目開頭の無音の長さを測る．
+     * 「跳过开头静音」の設定とは無関係に，曲目の先頭から始まるストリームでだけ測る．
+     * 計測だけでは音声を一切変更せず，再生位置の補正に使う [skippedFrameCount] にも影響しない．
+     */
+    private var measuring = false
+    private var measuredFrames = 0L
+    private var measureLimitFrames = 0L
+
+    /** 変速後の出力フレームを媒体時間に換算するための再生速度．値はチェーンから設定される． */
+    @Volatile
+    var playbackSpeed: Float = 1f
+
+    /**
+     * 先頭の無音の長さを，媒体時間のマイクロ秒で測り終えたときに，再生スレッドから呼ばれる．
+     * 上限内に音が見つからなかった場合は呼ばれない．
+     */
+    @Volatile
+    var onLeadingSilenceMeasured: ((Long) -> Unit)? = null
+
     /** 自上次 flush 以来被丢弃的帧数（给 ExoPlayer 校正播放位置用）。 */
     @Volatile
     var skippedFrameCount: Long = 0L
@@ -56,11 +76,15 @@ class LeadingSilenceSkipProcessor : BaseAudioProcessor() {
         }
         maxSkipFrames = inputAudioFormat.sampleRate * MAX_SKIP_US / 1_000_000
         paddingFrames = inputAudioFormat.sampleRate * PADDING_US / 1_000_000
+        measureLimitFrames = inputAudioFormat.sampleRate * MAX_MEASURE_US / 1_000_000
         return inputAudioFormat
     }
 
     override fun onFlush(streamMetadata: AudioProcessor.StreamMetadata) {
-        skipping = (armedByPlayer || armedByStreamEnd) && isEnabled()
+        val armed = armedByPlayer || armedByStreamEnd
+        skipping = armed && isEnabled()
+        measuring = armed
+        measuredFrames = 0L
         armedByPlayer = false
         armedByStreamEnd = false
         skippedFrames = 0L
@@ -74,13 +98,15 @@ class LeadingSilenceSkipProcessor : BaseAudioProcessor() {
 
     override fun onReset() {
         skipping = false
+        measuring = false
+        measuredFrames = 0L
         skippedFrames = 0L
         skippedFrameCount = 0L
         armedByStreamEnd = true
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
-        if (!skipping) {
+        if (!skipping && !measuring) {
             passThrough(inputBuffer)
             return
         }
@@ -105,6 +131,22 @@ class LeadingSilenceSkipProcessor : BaseAudioProcessor() {
             frame++
         }
 
+        if (measuring) {
+            if (firstLoudFrame >= 0) {
+                measuring = false
+                reportMeasuredSilence(measuredFrames + firstLoudFrame)
+            } else {
+                measuredFrames += frames
+                // 上限内に音が見つからなければ，無音の長さは測れなかったものとして扱う
+                if (measuredFrames >= measureLimitFrames) measuring = false
+            }
+        }
+
+        if (!skipping) {
+            passThrough(inputBuffer)
+            return
+        }
+
         if (firstLoudFrame < 0) {
             // 整块都是静音：全部丢弃。超过上限后不再跳过，后续原样播放。
             inputBuffer.position(limit)
@@ -123,6 +165,14 @@ class LeadingSilenceSkipProcessor : BaseAudioProcessor() {
         passThrough(inputBuffer)
     }
 
+    private fun reportMeasuredSilence(frames: Long) {
+        val sampleRate = inputAudioFormat.sampleRate
+        if (sampleRate <= 0) return
+        // 出力側のフレーム数を，変速前の媒体時間に直す
+        val mediaUs = (frames * 1_000_000.0 / sampleRate * playbackSpeed).toLong()
+        onLeadingSilenceMeasured?.invoke(mediaUs)
+    }
+
     private fun passThrough(inputBuffer: ByteBuffer) {
         val remaining = inputBuffer.remaining()
         if (remaining == 0) return
@@ -134,6 +184,9 @@ class LeadingSilenceSkipProcessor : BaseAudioProcessor() {
     companion object {
         /** 开头静音最多跳过的时长（微秒） */
         private const val MAX_SKIP_US = 6_000_000L
+
+        /** 開頭の無音を測る範囲の上限．単位はマイクロ秒 */
+        private const val MAX_MEASURE_US = 30_000_000L
 
         /** 第一个有声音的采样之前保留的时长（微秒） */
         private const val PADDING_US = 30_000L

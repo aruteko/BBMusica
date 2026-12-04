@@ -69,6 +69,11 @@ export interface LyricFileData {
 	misc?:
 		| {
 				userOffset?: number | undefined // 用户设置的歌词偏移量
+				/**
+				 * 歌詞の時刻が，曲だけの音源を基準にしていることを示す．
+				 * true のとき，再生中の音声の開頭にある無音の長さだけ，歌詞を後ろにずらして表示する．
+				 */
+				leadingSilenceCompensation?: boolean | undefined
 		  }
 		| undefined
 }
@@ -77,4 +82,7 @@ export interface LyricFileData {
 export type LyricProviderResponseData = Omit<
 	LyricFileData,
 	'id' | 'updateTime' | 'misc'
->
+> & {
+	/** 保存時に misc.leadingSilenceCompensation へ移す */
+	leadingSilenceCompensation?: boolean | undefined
+}

@@ -25,7 +25,12 @@ import useCurrentTrack from '@/hooks/player/useCurrentTrack'
 import useSmoothProgress from '@/hooks/player/useSmoothProgress'
 import { lyricsQueryKeys, useSmartFetchLyrics } from '@/hooks/queries/lyrics'
 import useAppStore from '@/hooks/stores/useAppStore'
+import {
+	autoLyricOffset,
+	useLeadingSilenceStore,
+} from '@/hooks/stores/useLeadingSilenceStore'
 import { useModalStore } from '@/hooks/stores/useModalStore'
+import { t } from '@/i18n'
 import { queryClient } from '@/lib/config/queryClient'
 import lyricService from '@/lib/services/lyricService'
 import { toastAndLogError } from '@/utils/error-handling'
@@ -36,7 +41,6 @@ import {
 	LYRICS_CONTROLS_OVERLAY_HEIGHT,
 } from './LyricsControlOverlay'
 import { LyricsOffsetControl } from './LyricsOffsetControl'
-import { t } from '@/i18n'
 
 // Keep enough room for lyrics above the playback panel (all sizes are in dp).
 const MIN_HEIGHT_WITH_CONTROLS = 520
@@ -110,10 +114,17 @@ const Lyrics = memo(function Lyrics({
 		}
 	}, [lyrics?.misc?.userOffset])
 
+	// 動画の冒頭にある無音の分だけ，公式の歌詞を後ろにずらす．手動のずれとは別に扱う
+	const silenceSeconds = useLeadingSilenceStore((state) =>
+		track ? (state.silenceByTrack[track.uniqueKey] ?? 0) : 0,
+	)
+	const autoOffset = autoLyricOffset(lyrics, silenceSeconds)
+	const totalOffset = tempOffset + autoOffset
+
 	const offsetSharedValue = useSharedValue(0)
 	useEffect(() => {
-		offsetSharedValue.set(tempOffset)
-	}, [tempOffset, offsetSharedValue])
+		offsetSharedValue.set(totalOffset)
+	}, [totalOffset, offsetSharedValue])
 
 	const adjustedCurrentTime = useDerivedValue(() => {
 		return currentTime.value - offsetSharedValue.value
@@ -162,7 +173,7 @@ const Lyrics = memo(function Lyrics({
 			(l) => !l.isPaddingItem,
 		),
 		scrollToIndex,
-		-tempOffset,
+		-totalOffset,
 		currentIndex === 1,
 	)
 
@@ -202,7 +213,11 @@ const Lyrics = memo(function Lyrics({
 				track.uniqueKey,
 			)
 			if (saveResult.isErr()) {
-				toastAndLogError(t('歌詞のずれの保存に失敗しました'), saveResult.error, 'Lyrics')
+				toastAndLogError(
+					t('歌詞のずれの保存に失敗しました'),
+					saveResult.error,
+					'Lyrics',
+				)
 			}
 		})
 	}
@@ -238,7 +253,9 @@ const Lyrics = memo(function Lyrics({
 				<Text
 					variant='bodyMedium'
 					style={styles.errorText}
-				>{t('歌詞の読み込みに失敗しました：')}{error.message}
+				>
+					{t('歌詞の読み込みに失敗しました：')}
+					{error.message}
 				</Text>
 			</ScrollView>
 		)

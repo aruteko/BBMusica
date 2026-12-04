@@ -28,6 +28,7 @@ class OrpheusAudioProcessorChain(
 
     override fun applyPlaybackParameters(playbackParameters: PlaybackParameters): PlaybackParameters {
         speed = playbackParameters.speed
+        leadingSilenceProcessor.playbackSpeed = playbackParameters.speed
         return delegate.applyPlaybackParameters(playbackParameters)
     }
 

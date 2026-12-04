@@ -75,6 +75,69 @@ class OrpheusMusicService : MediaLibraryService() {
     private var currentMediaId: String? = null
     private val json = Json { ignoreUnknownKeys = true }
 
+    // 曲目開頭の媒体時間での無音の長さを，どの曲のものかを特定してJSへ通知するための状態．
+    // すべてメインスレッドでのみ扱う．
+    /** 計測がこれから届く曲．曲の切り替わりが計測より先に起きた場合に設定される． */
+    private var awaitingSilenceMediaId: String? = null
+
+    /** 計測が曲の切り替わりより先に届いた場合の値．自動連続再生のときに起こる． */
+    private var pendingSilenceUs: Long = -1L
+    private var pendingSilenceAtMs: Long = 0L
+
+    init {
+        leadingSilenceProcessor.onLeadingSilenceMeasured = { us ->
+            serviceHandler.post { onLeadingSilenceMeasured(us) }
+        }
+    }
+
+    private fun onLeadingSilenceMeasured(us: Long) {
+        val target = awaitingSilenceMediaId
+        if (target != null) {
+            awaitingSilenceMediaId = null
+            sendLeadingSilenceEvent(target, us)
+        } else {
+            pendingSilenceUs = us
+            pendingSilenceAtMs = android.os.SystemClock.elapsedRealtime()
+        }
+    }
+
+    /** 曲が切り替わったときに，その曲の無音計測を結び付ける． */
+    private fun bindLeadingSilence(mediaId: String?, reason: Int) {
+        val pendingFresh = pendingSilenceUs >= 0L &&
+                android.os.SystemClock.elapsedRealtime() - pendingSilenceAtMs <= PENDING_SILENCE_MAX_AGE_MS
+        val pendingUs = pendingSilenceUs
+        pendingSilenceUs = -1L
+        awaitingSilenceMediaId = null
+        if (mediaId == null) return
+
+        when {
+            // 自動連続再生と単曲ループ: 次の曲のストリームは切り替わりより先に処理され始める
+            reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+                    reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT -> {
+                if (pendingFresh) sendLeadingSilenceEvent(mediaId, pendingUs)
+                else awaitingSilenceMediaId = mediaId
+            }
+            // 切り替えや曲の入れ替え: 先頭から再生するときだけ，あとから計測が届く
+            (reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK ||
+                    reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) &&
+                    (player?.currentPosition ?: 0L) <= 1000L -> {
+                awaitingSilenceMediaId = mediaId
+            }
+        }
+    }
+
+    private fun sendLeadingSilenceEvent(trackId: String, us: Long) {
+        try {
+            val intent = Intent(this, OrpheusHeadlessTaskService::class.java)
+            intent.putExtra("eventName", "onLeadingSilenceMeasured")
+            intent.putExtra("trackId", trackId)
+            intent.putExtra("silenceMs", us / 1000.0)
+            startService(intent)
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+    }
+
     private val lyricsUpdateRunnable = object : Runnable {
         override fun run() {
             player?.let { p ->
@@ -99,6 +162,9 @@ class OrpheusMusicService : MediaLibraryService() {
 
     companion object {
         private const val RESUME_SAVE_INTERVAL_MS = 5000L
+
+        /** 切り替わりより先に届いた無音の計測を，次の曲に結び付けてよい最大の経過時間 */
+        private const val PENDING_SILENCE_MAX_AGE_MS = 30_000L
 
         var instance: OrpheusMusicService? = null
             private set(value) {
@@ -486,6 +552,9 @@ class OrpheusMusicService : MediaLibraryService() {
             player.repeatMode = savedRepeatMode
 
             currentMediaId = player.currentMediaItem?.mediaId
+            // 冷启动时没有 onMediaItemTransition。从头开始播放时，第一条流的无音计测属于当前曲目
+            pendingSilenceUs = -1L
+            awaitingSilenceMediaId = if (startPositionMs <= 1000L) currentMediaId else null
 
             player.playWhenReady = GeneralStorage.isAutoplayOnStartEnabled()
             player.prepare()
@@ -636,6 +705,7 @@ class OrpheusMusicService : MediaLibraryService() {
                     return
                 }
                 currentMediaId = mediaId
+                bindLeadingSilence(mediaId, reason)
 
                 // 用户切歌 / 换列表导致换了一首歌，并且从头开始播放：
                 // 让「跳过开头静音」处理接下来的那条音频流（自动连播由处理器自己识别）

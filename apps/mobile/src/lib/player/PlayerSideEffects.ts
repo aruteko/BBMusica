@@ -7,6 +7,8 @@ import { fetch as NetInfoFetch } from '@react-native-community/netinfo'
 import { PermissionsAndroid, Platform } from 'react-native'
 
 import { lyricsQueryKeys } from '@/hooks/queries/lyrics'
+import { useLeadingSilenceStore } from '@/hooks/stores/useLeadingSilenceStore'
+import { t } from '@/i18n'
 import { queryClient } from '@/lib/config/queryClient'
 import { refillStationIfNeeded } from '@/lib/player/station'
 import lyricService from '@/lib/services/lyricService'
@@ -14,7 +16,6 @@ import log, { reportErrorToSentry } from '@/utils/log'
 import { isActuallyOffline } from '@/utils/network'
 import { finalizeAndRecordCurrentTrack } from '@/utils/player'
 import toast from '@/utils/toast'
-import { t } from '@/i18n'
 
 const logger = log.extend('Manager.PlayerSideEffects')
 
@@ -82,6 +83,12 @@ class PlayerSideEffects {
 				await lyricService.pushLyricsToOverlays(event.trackId)
 				// 电台：队列快播完时自动追加推荐曲目（不阻塞其他处理）
 				void refillStationIfNeeded(event.trackId)
+			} else if (event.eventName === 'onLeadingSilenceMeasured') {
+				useLeadingSilenceStore
+					.getState()
+					.setSilence(event.trackId, event.silenceMs / 1000)
+				// 塞壬唱片の歌詞は，この無音の長さだけ後ろにずらして表示する
+				await lyricService.pushLyricsToOverlays(event.trackId)
 			} else if (event.eventName === 'onTrackFinished') {
 				await finalizeAndRecordCurrentTrack(
 					event.trackId,
@@ -128,7 +135,10 @@ class PlayerSideEffects {
 				}
 			}
 			if (biliCode === '-101') {
-				return { message: t('Bilibiliアカウントにログインしていません'), shouldReport: false }
+				return {
+					message: t('Bilibiliアカウントにログインしていません'),
+					shouldReport: false,
+				}
 			}
 			return {
 				message: `${t('Bilibili APIエラー: ')}${msg} (${biliCode})`,
@@ -190,7 +200,9 @@ class PlayerSideEffects {
 				offlinePlaybackErrorPattern.test(rootMessage)
 			) {
 				return {
-					message: t('現在の曲はキャッシュされておらず、オフラインでは再生できません'),
+					message: t(
+						'現在の曲はキャッシュされておらず、オフラインでは再生できません',
+					),
 					shouldReport: false,
 				}
 			}
@@ -222,7 +234,10 @@ class PlayerSideEffects {
 			rawMessage.includes('failed to connect') ||
 			rawMessage === 'timeout'
 		) {
-			return { message: t('ネットワーク接続に失敗しました。設定を確認してください'), shouldReport: false }
+			return {
+				message: t('ネットワーク接続に失敗しました。設定を確認してください'),
+				shouldReport: false,
+			}
 		}
 
 		// 错误码落在「用户 / 内容 / 设备侧」分段，或为 ExoPlayer 的通用
@@ -240,7 +255,8 @@ class PlayerSideEffects {
 
 		return {
 			message:
-				('message' in event ? event.message : null) || t('プレーヤーで不明なエラーが発生しました'),
+				('message' in event ? event.message : null) ||
+				t('プレーヤーで不明なエラーが発生しました'),
 			shouldReport: true,
 		}
 	}
@@ -269,7 +285,8 @@ class PlayerSideEffects {
 
 			let playerErrorInfo = {
 				message:
-					('message' in event ? event.message : null) || t('プレーヤーで不明なエラーが発生しました'),
+					('message' in event ? event.message : null) ||
+					t('プレーヤーで不明なエラーが発生しました'),
 				shouldReport: true,
 			}
 
@@ -312,7 +329,9 @@ class PlayerSideEffects {
 						))
 
 					if (!hasPermission) {
-						toast.info(t('マイクの権限がないため、スペクトラム表示をオフにしました'))
+						toast.info(
+							t('マイクの権限がないため、スペクトラム表示をオフにしました'),
+						)
 						return
 					}
 

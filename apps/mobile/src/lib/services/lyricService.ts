@@ -6,6 +6,11 @@ import * as FileSystem from 'expo-file-system'
 import { errAsync, okAsync, Result, ResultAsync } from 'neverthrow'
 
 import { useAppStore } from '@/hooks/stores/useAppStore'
+import {
+	autoLyricOffset,
+	getLeadingSilence,
+} from '@/hooks/stores/useLeadingSilenceStore'
+import { t } from '@/i18n'
 import { bilibiliApi } from '@/lib/api/bilibili/api'
 import {
 	kugouApi as kugouApiInstance,
@@ -19,6 +24,10 @@ import {
 	qqMusicApi as qqMusicApiInstance,
 	type QQMusicApi,
 } from '@/lib/api/qqmusic/api'
+import {
+	sirenApi as sirenApiInstance,
+	type SirenApi,
+} from '@/lib/api/siren/api'
 import type { CustomError } from '@/lib/errors'
 import { FileSystemError, LyricNotFoundError } from '@/lib/errors'
 import { trackService } from '@/lib/services/trackService'
@@ -32,7 +41,6 @@ import type {
 import { toastAndLogError } from '@/utils/error-handling'
 import log from '@/utils/log'
 import { isActuallyOffline } from '@/utils/network'
-import { t } from '@/i18n'
 
 const logger = log.extend('Service.Lyric')
 type oldLyricFileType =
@@ -47,6 +55,7 @@ class LyricService {
 		readonly neteaseApi: NeteaseApi,
 		readonly qqMusicApi: QQMusicApi,
 		readonly kugouApi: KugouApi,
+		readonly sirenApi: SirenApi,
 	) {}
 
 	private pushLyricsToOverlaysRevision = 0
@@ -55,19 +64,34 @@ class LyricService {
 	private pushLyricsToOverlaysPromise: Promise<void> | null = null
 
 	private cleanKeyword(keyword: string): string {
-		const priorityRegex = /《(.+?)》|「(.+?)」/
-		const priorityMatch = priorityRegex.exec(keyword)
+		// 作品名や権利者名は曲名ではないので，《》や「」に入っていても検索語に使わない．
+		// 「明日方舟」で検索すると無関係な曲が先頭に出て，その歌詞が採用されてしまう
+		const brandRegex =
+			/^(明日方舟|アークナイツ|arknights|塞壬唱片(-msr)?|msr|monster\s*siren)$/i
+		const priorityRegex = /《(.+?)》|「(.+?)」/g
+		const brackets: string[] = []
+		for (const m of keyword.matchAll(priorityRegex)) {
+			const content = (m[1] ?? m[2] ?? '').trim()
+			if (content) brackets.push(content)
+		}
+		const priorityMatch = brackets.find((c) => !brandRegex.test(c))
 
 		if (priorityMatch) {
 			logger.debug(
 				'匹配到优先提取的标记，直接返回这段字符串作为 keyword：',
-				priorityMatch[1],
-				priorityMatch[2],
+				priorityMatch,
 			)
-			return priorityMatch[1] || priorityMatch[2]
+			return priorityMatch
 		}
 
-		const replacedKeyword = keyword.replace(/【.*?】|“.*?”/g, '').trim()
+		const replacedKeyword = keyword
+			.replace(priorityRegex, (all, a?: string, b?: string) =>
+				brandRegex.test((a ?? b ?? '').trim()) ? ' ' : all,
+			)
+			.replace(/【.*?】|“.*?”/g, ' ')
+			.replace(/\s+/g, ' ')
+			.replace(/^\s*EP\s*[-－—]\s*/i, '')
+			.trim()
 		const result = replacedKeyword.length > 0 ? replacedKeyword : keyword
 		logger.debug('最终 keyword 清洗后：', result)
 
@@ -178,6 +202,41 @@ class LyricService {
 	}
 
 	/**
+	 * 明日方舟の曲であれば，塞壬唱片の公式サイトを先に試し，見つからなければ fallback に切り替える．
+	 */
+	private fetchWithSirenFirst(
+		track: Track,
+		musicName: string | undefined,
+		fallback: () => ResultAsync<LyricProviderResponseData, CustomError>,
+	): ResultAsync<LyricProviderResponseData, CustomError> {
+		const isArknights = this.sirenApi.isArknightsRelated(
+			track.artist?.name,
+			track.title,
+			track.source === 'bilibili'
+				? track.bilibiliMetadata.mainTrackTitle
+				: undefined,
+		)
+		if (!isArknights) return fallback()
+
+		// 優先度の高い順．曲自体のタイトルを最優先し，親タイトルは最後に使う
+		const keywords = [track.title, musicName]
+		if (track.source === 'bilibili' && track.bilibiliMetadata.mainTrackTitle) {
+			keywords.push(track.bilibiliMetadata.mainTrackTitle)
+		}
+		return this.sirenApi
+			.searchBestMatchedLyrics(
+				keywords.filter((k): k is string => typeof k === 'string' && k !== ''),
+			)
+			.orElse((e) => {
+				logger.debug(
+					'Siren から歌詞を取得できなかったため，他の提供元に切り替える',
+					e,
+				)
+				return fallback()
+			})
+	}
+
+	/**
 	 * 优先从本地缓存中获取歌词，如果没有则从多个数据源并行查找，返回最匹配的歌词并进行缓存。
 	 * @param track
 	 * @returns
@@ -201,19 +260,22 @@ class LyricService {
 				return ResultAsync.fromSafePromise(
 					this.getPreciseMusicNameOnBilibiliVideo(track.bilibiliMetadata),
 				)
-					.andThen((musicName) => {
-						const lyricSource =
-							useAppStore.getState().settings.lyricSource ?? 'auto'
-						return this.getBestMatchedLyrics(track, musicName, lyricSource)
-					})
+					.andThen((musicName) =>
+						this.fetchWithSirenFirst(track, musicName, () => {
+							const lyricSource =
+								useAppStore.getState().settings.lyricSource ?? 'auto'
+							return this.getBestMatchedLyrics(track, musicName, lyricSource)
+						}),
+					)
 					.andThen((lyrics) => this.processAndSaveLyrics(lyrics, track))
 			}
 
 			// 标准源处理
-			const lyricSource = useAppStore.getState().settings.lyricSource ?? 'auto'
-			return this.getBestMatchedLyrics(track, undefined, lyricSource).andThen(
-				(lyrics) => this.processAndSaveLyrics(lyrics, track),
-			)
+			return this.fetchWithSirenFirst(track, undefined, () => {
+				const lyricSource =
+					useAppStore.getState().settings.lyricSource ?? 'auto'
+				return this.getBestMatchedLyrics(track, undefined, lyricSource)
+			}).andThen((lyrics) => this.processAndSaveLyrics(lyrics, track))
 		}
 
 		// 先尝试本地获取
@@ -267,7 +329,9 @@ class LyricService {
 				(networkState) => {
 					if (isActuallyOffline(networkState)) {
 						return errAsync(
-							new LyricNotFoundError(t('オフラインのため、オンラインの歌詞を取得できません')),
+							new LyricNotFoundError(
+								t('オフラインのため、オンラインの歌詞を取得できません'),
+							),
 						)
 					}
 					return fetchFromNetwork()
@@ -297,10 +361,14 @@ class LyricService {
 		lyrics: LyricProviderResponseData,
 		track: Track,
 	): ResultAsync<LyricFileData, CustomError> {
+		const { leadingSilenceCompensation, ...rest } = lyrics
 		const lyricFileData: LyricFileData = {
-			...lyrics,
+			...rest,
 			id: track.uniqueKey,
 			updateTime: Date.now(),
+			misc: leadingSilenceCompensation
+				? { leadingSilenceCompensation: true }
+				: undefined,
 		}
 		logger.info('网络搜索歌词完成，正在写入缓存')
 		return this.saveLyricsToFile(lyricFileData, track.uniqueKey)
@@ -337,7 +405,10 @@ class LyricService {
 		return ResultAsync.fromPromise(
 			write,
 			(cause) =>
-				new FileSystemError(t('歌詞ファイルの保存に失敗しました'), { cause, data: { uniqueKey } }),
+				new FileSystemError(t('歌詞ファイルの保存に失敗しました'), {
+					cause,
+					data: { uniqueKey },
+				}),
 		)
 	}
 
@@ -649,7 +720,9 @@ class LyricService {
 
 			const payload: LyricsData = {
 				lyrics: orpheusLyrics,
-				offset: lyrics.misc?.userOffset ?? 0,
+				offset:
+					(lyrics.misc?.userOffset ?? 0) +
+					autoLyricOffset(lyrics, getLeadingSilence(trackId)),
 			}
 
 			const consumers: LyricConsumer[] = []
@@ -705,5 +778,6 @@ const lyricService = new LyricService(
 	neteaseApiInstance,
 	qqMusicApiInstance,
 	kugouApiInstance,
+	sirenApiInstance,
 )
 export default lyricService

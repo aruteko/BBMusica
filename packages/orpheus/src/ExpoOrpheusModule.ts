@@ -144,6 +144,14 @@ export type OrpheusEvents = {
 	onStatusBarLyricsStatusChanged(): void
 	onQueueChanged(): void
 }
+
+/** 曲目開頭の無音の長さ，媒体時間でのミリ秒．先頭から再生した曲でだけ通知される． */
+export interface OrpheusHeadlessLeadingSilenceEvent {
+	eventName: 'onLeadingSilenceMeasured'
+	trackId: string
+	silenceMs: number
+}
+
 export interface OrpheusHeadlessTrackStartedEvent {
 	eventName: 'onTrackStarted'
 	trackId: string
@@ -176,6 +184,7 @@ export type OrpheusHeadlessEvent =
 	| OrpheusHeadlessTrackPausedEvent
 	| OrpheusHeadlessTrackResumedEvent
 	| OrpheusHeadlessRequestClearLyricsEvent
+	| OrpheusHeadlessLeadingSilenceEvent
 
 /** 内部使用的原生接口定义 */
 declare class NativeOrpheusModule extends NativeModule<OrpheusEvents> {

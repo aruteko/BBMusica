@@ -17,7 +17,7 @@
 本アプリは，機能の提供のため，以下の相手先と通信する．
 
 - **Bilibili**: 検索，再生，画像の取得，お気に入り，いいね，テーマ等．
-- **歌詞の提供元**: 設定で選択した歌詞ソースからの歌詞の取得．
+- **歌詞の提供元**: 設定で選択した歌詞ソースからの歌詞の取得．明日方舟の曲では，塞壬唱片の公式サイトからも歌詞を取得する．
 - **WebDAV サーバー**: 利用者が設定した場合に限り，バックアップの保存先として使用する．
 
 これらの通信には，IP アドレス等，通信の性質上必ず含まれる情報が含まれる．
@@ -51,7 +51,7 @@ This policy covers BBMusica, referred to below as the App, an open-source applic
 
 **Information stored on your device.** Playlists, play history, settings and downloaded songs are stored only on your device, and the developer does not collect them. If you log in to Bilibili, the login cookie is stored on your device and is used solely to communicate with Bilibili; it is never sent to the developer or to any third party. The App has no account system and no developer-operated server.
 
-**Communication.** The App communicates with Bilibili for search, playback, images, favourites, likes and themes, with the lyrics provider selected in Settings, and, only if you configure it, with a WebDAV server used for backups. Such communication inherently includes information such as your IP address.
+**Communication.** The App communicates with Bilibili for search, playback, images, favourites, likes and themes, with the lyrics provider selected in Settings and, for Arknights songs, with the Monster Siren Records website, and, only if you configure it, with a WebDAV server used for backups. Such communication inherently includes information such as your IP address.
 
 **Optional anonymous statistics.** Anonymous usage statistics through Firebase Analytics are sent only if you enable them under Settings → General. They are disabled by default. Crash reports are not sent.
 
